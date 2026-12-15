@@ -91,7 +91,7 @@ pub fn build_styled_cells(
             None
         };
 
-        if grapheme == "\n" {
+        if matches!(grapheme, "\n" | "\r\n" | "\r") {
             lines.push(line);
             if lines.len() >= height {
                 return lines;
@@ -101,10 +101,11 @@ pub fn build_styled_cells(
             continue;
         }
 
-        let cell_width = display_width_for_grapheme(grapheme, line_display_width);
+        let grapheme = sanitize_terminal_text(grapheme);
+        let cell_width = display_width_for_grapheme(&grapheme, line_display_width);
         if line_display_width + cell_width <= width || cell_width == 0 {
             line.push(StyledCell {
-                text: grapheme.to_string(),
+                text: grapheme.into_owned(),
                 style,
                 width: cell_width,
             });
@@ -185,13 +186,14 @@ pub fn build_styled_line_cells(source: &[u8], spans: &[StyledSpan]) -> Vec<Style
             None
         };
 
-        if grapheme == "\n" {
+        if matches!(grapheme, "\n" | "\r\n") {
             break;
         }
 
-        let cell_width = display_width_for_grapheme(grapheme, line_display_width);
+        let grapheme = sanitize_terminal_text(grapheme);
+        let cell_width = display_width_for_grapheme(&grapheme, line_display_width);
         line.push(StyledCell {
-            text: grapheme.to_string(),
+            text: grapheme.into_owned(),
             style,
             width: cell_width,
         });
@@ -427,7 +429,31 @@ pub fn render_ansi(
 
 fn push_terminal_text(out: &mut String, bytes: &[u8]) {
     let text = String::from_utf8_lossy(bytes);
-    out.push_str(&text.replace("\r\n", "\n").replace("\r", "\n"));
+    out.push_str(&sanitize_terminal_text(&text.replace("\r\n", "\n").replace("\r", "\n")));
+}
+
+/// Placeholder printed in place of control characters from document text.
+const CONTROL_REPLACEMENT: char = '\u{FFFD}';
+
+/// Returns whether `c` is a C0, DEL, or C1 control other than tab and newline.
+///
+/// Document text containing these must never reach the terminal verbatim: ESC
+/// (and C1 CSI/OSC/DCS) start escape sequences, and the rest move the cursor or
+/// otherwise alter terminal state outside the cells the renderer accounts for.
+fn is_unsafe_control(c: char) -> bool {
+    matches!(c, '\0'..='\x08' | '\x0b'..='\x1f' | '\x7f'..='\u{9f}')
+}
+
+/// Replaces unsafe control characters in `text` with [`CONTROL_REPLACEMENT`].
+fn sanitize_terminal_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(is_unsafe_control) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(
+        text.chars()
+            .map(|c| if is_unsafe_control(c) { CONTROL_REPLACEMENT } else { c })
+            .collect(),
+    )
 }
 
 /// Renders a source buffer and styled spans into per-line ANSI strings.
@@ -468,7 +494,7 @@ pub fn render_ansi_lines(
             let seg_start = span.start_byte.max(line_start);
             let seg_end = span.end_byte.min(line_end);
             if cursor < seg_start {
-                line.push_str(&String::from_utf8_lossy(&source[cursor..seg_start]));
+                push_terminal_text(&mut line, &source[cursor..seg_start]);
             }
             append_styled_segment(
                 &mut line,
@@ -482,7 +508,7 @@ pub fn render_ansi_lines(
         }
 
         if cursor < line_end {
-            line.push_str(&String::from_utf8_lossy(&source[cursor..line_end]));
+            push_terminal_text(&mut line, &source[cursor..line_end]);
         }
 
         lines.push(line);
@@ -689,7 +715,7 @@ fn append_styled_segment(
         return;
     }
 
-    out.push_str(&String::from_utf8_lossy(text));
+    push_terminal_text(out, text);
 }
 
 /// Converts a style into an opening SGR sequence.
@@ -857,13 +883,14 @@ fn squared_distance(lhs: (u8, u8, u8), rhs: (u8, u8, u8)) -> i32 {
     (dr * dr) + (dg * dg) + (db * db)
 }
 
-/// Returns byte ranges for each line in `source` (excluding trailing newlines).
+/// Returns byte ranges for each line in `source` (excluding trailing `\n`/`\r\n`).
 fn compute_line_ranges(source: &[u8]) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut line_start = 0usize;
     for (i, byte) in source.iter().enumerate() {
         if *byte == b'\n' {
-            ranges.push((line_start, i));
+            let line_end = if i > line_start && source[i - 1] == b'\r' { i - 1 } else { i };
+            ranges.push((line_start, line_end));
             line_start = i + 1;
         }
     }
@@ -951,5 +978,92 @@ mod background_attr_id_tests {
         assert_eq!(style.fg, Some(Rgb::new(192, 153, 255)), "keyword's own fg must win, not diff.plus's");
         assert!(!style.bold, "diff.plus's bold must not leak through the ambient background layer");
         assert_eq!(style.bg, Some(Rgb::new(32, 48, 59)));
+    }
+}
+
+#[cfg(test)]
+mod control_character_tests {
+    use super::*;
+    use theme_engine::theme_structures::Rgb;
+
+    const HOSTILE: &[u8] = "a\x1b]0;pwned\x07b\u{9b}2Jc\x08\x7f\0d\te".as_bytes();
+
+    fn style() -> Option<Style> {
+        Some(Style { fg: Some(Rgb::new(1, 2, 3)), bg: None, bold: false, italic: false, underline: false })
+    }
+
+    /// Strips the renderer's own SGR/CUP/CUB/EL sequences, leaving document text.
+    fn strip_renderer_sequences(out: &str) -> String {
+        let mut text = String::new();
+        let mut chars = out.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                assert_eq!(chars.next(), Some('['), "renderer emitted a non-CSI escape: {out:?}");
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                text.push(c);
+            }
+        }
+        text
+    }
+
+    fn assert_neutralized(out: &str) {
+        assert_eq!(strip_renderer_sequences(out), "a\u{FFFD}]0;pwned\u{FFFD}b\u{FFFD}2Jc\u{FFFD}\u{FFFD}\u{FFFD}d\te");
+    }
+
+    #[test]
+    fn render_ansi_neutralizes_controls_in_styled_and_unstyled_text() {
+        let styled = [StyledSpan { start_byte: 0, end_byte: 9, style: style() }];
+        assert_neutralized(&render_ansi(HOSTILE, &styled, ColorMode::TrueColor, false).unwrap());
+        let unstyled = [StyledSpan { start_byte: 0, end_byte: 9, style: None }];
+        assert_neutralized(&render_ansi(HOSTILE, &unstyled, ColorMode::TrueColor, false).unwrap());
+    }
+
+    #[test]
+    fn render_ansi_lines_neutralizes_controls_and_drops_crlf() {
+        let mut source = HOSTILE.to_vec();
+        source.extend_from_slice(b"\r\nx");
+        let spans = [StyledSpan { start_byte: 3, end_byte: 6, style: style() }];
+        let lines = render_ansi_lines(&source, &spans, ColorMode::TrueColor, false).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_neutralized(&lines[0]);
+        assert_eq!(lines[1], "x");
+    }
+
+    #[test]
+    fn incremental_patch_neutralizes_controls_and_splits_crlf() {
+        let mut source = HOSTILE.to_vec();
+        source.extend_from_slice(b"\r\nx");
+        let mut renderer = IncrementalRenderer::new(80, 10);
+        let patch = renderer.render_patch(&source, &[]).unwrap();
+        assert_eq!(renderer.prev_lines.len(), 2, "CRLF must end the first line");
+        let text = strip_renderer_sequences(&patch);
+        assert!(!text.contains('\r'), "{text:?}");
+        assert_eq!(text, "a\u{FFFD}]0;pwned\u{FFFD}b\u{FFFD}2Jc\u{FFFD}\u{FFFD}\u{FFFD}d\tex");
+        // Each replacement occupies one column, matching what the terminal prints.
+        let width: usize = renderer.prev_lines[0].iter().map(|cell| cell.width).sum();
+        assert_eq!(width, 21 + tab_width_at(21, TAB_STOP) + 1);
+    }
+
+    #[test]
+    fn stream_line_patch_neutralizes_controls_including_lone_cr() {
+        let mut source = HOSTILE.to_vec();
+        source.extend_from_slice(b"\rz");
+        let mut renderer = StreamLineRenderer::new();
+        let patch = renderer.render_line_patch(&source, &[]).unwrap();
+        let text = strip_renderer_sequences(&patch);
+        assert!(text.ends_with("e\u{FFFD}z"), "{text:?}");
+        assert_eq!(text.chars().filter(|c| c.is_control() && *c != '\t').count(), 0);
+    }
+
+    #[test]
+    fn ordinary_text_is_unchanged() {
+        let source = "SELECT 'héllo' -- 漢字\tok".as_bytes();
+        let out = render_ansi(source, &[], ColorMode::TrueColor, false).unwrap();
+        assert_eq!(out.as_bytes(), source);
     }
 }
