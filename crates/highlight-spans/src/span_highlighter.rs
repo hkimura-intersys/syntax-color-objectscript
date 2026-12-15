@@ -29,16 +29,25 @@ const ALL_GRAMMARS: [Grammar; 19] = [
     Grammar::Diff,
     Grammar::Rust,
 ];
-/// Number of ancestors of `node`, used to tell two captures of the same bytes apart: the deeper
-/// node is the one the query meant when it named the more specific thing.
-fn node_depth(node: tree_sitter::Node<'_>) -> usize {
+/// Indexes node depths in one traversal for capture ranking.
+fn node_depths(tree: &Tree) -> HashMap<usize, usize> {
+    let mut depths = HashMap::new();
+    let mut cursor = tree.walk();
+    // Track depth as the cursor moves because `TreeCursor::depth` scans its stack.
     let mut depth = 0;
-    let mut current = node;
-    while let Some(parent) = current.parent() {
-        depth += 1;
-        current = parent;
+    loop {
+        depths.insert(cursor.node().id(), depth);
+        if cursor.goto_first_child() {
+            depth += 1;
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return depths;
+            }
+            depth -= 1;
+        }
     }
-    depth
 }
 
 const HIGHLIGHT_TIMING_ENV_VAR: &str = "SYNTAX_COLOR_LOG_HIGHLIGHT_TIMINGS";
@@ -173,21 +182,25 @@ const MAX_INJECTION_DEPTH: usize = 3;
 /// ambient if nothing but whitespace (such as a diff line's trailing `\n`)
 /// lies between its end and `end`. A span covering just the region's first
 /// token (e.g. the `(` opening a Rust macro's token tree) returns `None`.
+/// Calls use nondecreasing start offsets, so spans ending at or before
+/// `start` can be removed from the remaining slice permanently.
 fn base_attr_covering(
-    base_spans: &[Span],
+    remaining_base_spans: &mut &[Span],
     source: &[u8],
     start: usize,
     end: usize,
 ) -> Option<usize> {
-    base_spans
-        .iter()
-        .find(|span| span.start_byte <= start && start < span.end_byte)
-        .filter(|span| {
-            source[span.end_byte.min(end)..end]
-                .iter()
-                .all(u8::is_ascii_whitespace)
-        })
-        .map(|span| span.attr_id)
+    while let Some((span, rest)) = remaining_base_spans.split_first() {
+        if start < span.end_byte {
+            return (span.start_byte <= start
+                && source[span.end_byte.min(end)..end]
+                    .iter()
+                    .all(u8::is_ascii_whitespace))
+            .then_some(span.attr_id);
+        }
+        *remaining_base_spans = rest;
+    }
+    None
 }
 
 /// Inserts filler spans into `spans` (assumed sorted, non-overlapping, and
@@ -543,6 +556,7 @@ impl SpanHighlighter {
     /// Each region is parsed once with its own grammar and highlighted with
     /// the full pipeline, so its own injections apply too (up to
     /// [`MAX_INJECTION_DEPTH`]). `host` is the grammar `source` was parsed with.
+    /// `injections` are sorted by start byte by [`Self::find_injections`].
     fn apply_injections(
         &mut self,
         source: &[u8],
@@ -561,6 +575,7 @@ impl SpanHighlighter {
             .map(|attr| (attr.capture_name.clone(), attr.id))
             .collect::<HashMap<_, _>>();
         let mut injected_spans = Vec::new();
+        let mut remaining_base_spans = base.spans.as_slice();
 
         for injection in &injections {
             let nested_source = &source[injection.start_byte..injection.end_byte];
@@ -580,7 +595,7 @@ impl SpanHighlighter {
             // are a stable prefix of the (currently being extended) `attrs`,
             // so this id stays valid for the final, merged attribute table.
             let background_attr_id = base_attr_covering(
-                &base.spans,
+                &mut remaining_base_spans,
                 source,
                 injection.start_byte,
                 injection.end_byte,
@@ -842,10 +857,9 @@ impl SpanHighlighter {
 
     /// Highlights source using cached queries with playground-style precedence.
     ///
-    /// Smaller overlapping ranges win over enclosing ranges. For equal ranges, the capture
-    /// on the deeper syntax node wins (a literal inside an argument that is only that
-    /// literal), then more specific capture names, and remaining ties fall back to later
-    /// query patterns.
+    /// Render priority comes first, then smaller overlapping ranges. For equal ranges
+    /// and priorities, the deeper node wins, followed by capture-name specificity and
+    /// query pattern order.
     fn highlight_with_query_cursor(
         source: &[u8],
         attr_ids_by_name: &HashMap<String, usize>,
@@ -855,6 +869,7 @@ impl SpanHighlighter {
         let capture_names = query.capture_names();
 
         let mut candidates = Vec::<CaptureCandidate>::new();
+        let mut depths = None;
         let mut order = 0usize;
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(query, tree.root_node(), source);
@@ -874,19 +889,21 @@ impl SpanHighlighter {
                 let Some(&attr_id) = attr_ids_by_name.get(capture_name) else {
                     continue;
                 };
+                let depth = depths.get_or_insert_with(|| node_depths(tree))[&capture.node.id()];
                 candidates.push(CaptureCandidate {
                     attr_id,
                     start_byte,
                     end_byte,
                     render_priority: capture_render_priority(capture_name),
                     specificity: capture_specificity(capture_name),
-                    depth: node_depth(capture.node),
+                    depth,
                     pattern_index: mat.pattern_index,
                     order,
                 });
                 order += 1;
             }
         }
+        drop(depths);
 
         if candidates.is_empty() {
             return Vec::new();
@@ -970,7 +987,78 @@ impl SpanHighlighter {
 
 #[cfg(test)]
 mod tests {
-    use super::env_flag_enabled;
+    use super::{
+        JSON_LANGUAGE, Parser, Query, Span, SpanHighlighter, base_attr_covering, env_flag_enabled,
+    };
+    use std::collections::HashMap;
+
+    #[test]
+    fn deeper_capture_wins_at_equal_range_and_render_priority() {
+        let source = b"42";
+        let language = JSON_LANGUAGE.into();
+        let mut parser = Parser::new();
+        parser.set_language(&language).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let query = Query::new(&language, "(number) @number\n(document) @outer.specific").unwrap();
+        let attr_ids = HashMap::from([("number".to_owned(), 0), ("outer.specific".to_owned(), 1)]);
+
+        let spans = SpanHighlighter::highlight_with_query_cursor(source, &attr_ids, &query, &tree);
+
+        assert_eq!(
+            spans,
+            [Span {
+                attr_id: 0,
+                start_byte: 0,
+                end_byte: source.len(),
+                background_attr_id: Some(1),
+            }]
+        );
+    }
+
+    #[test]
+    fn background_lookup_advances_past_ended_spans() {
+        for span_count in [4, 16] {
+            let spans = (0..span_count)
+                .map(|i| Span {
+                    attr_id: i,
+                    start_byte: i * 6,
+                    end_byte: i * 6 + 3,
+                    background_attr_id: None,
+                })
+                .collect::<Vec<_>>();
+            let source = b"abc \n ".repeat(span_count);
+            let mut remaining = spans.as_slice();
+
+            for (i, span) in spans.iter().enumerate() {
+                let start = span.start_byte;
+                assert_eq!(
+                    base_attr_covering(&mut remaining, &source, start, start + 1),
+                    Some(i)
+                );
+                assert_eq!(
+                    base_attr_covering(&mut remaining, &source, start + 1, start + 5),
+                    Some(i)
+                );
+                assert_eq!(
+                    base_attr_covering(&mut remaining, &source, start + 5, start + 6),
+                    None
+                );
+                assert_eq!(remaining.len(), span_count - i - 1);
+            }
+        }
+    }
+
+    #[test]
+    fn background_lookup_rejects_a_non_whitespace_suffix() {
+        let spans = [Span {
+            attr_id: 0,
+            start_byte: 0,
+            end_byte: 1,
+            background_attr_id: None,
+        }];
+        let mut remaining = spans.as_slice();
+        assert_eq!(base_attr_covering(&mut remaining, b"(word)", 0, 6), None);
+    }
 
     #[test]
     fn parses_truthy_timing_log_values() {
