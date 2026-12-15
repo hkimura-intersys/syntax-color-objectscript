@@ -461,14 +461,6 @@ fn highlight_to_line_attrs(
     theme: &ActivatedTheme,
     lines_utf8: &[String],
 ) -> (Vec<Vec<ZeditAttr>>, Vec<Vec<ZeditAttr>>) {
-    // Build per-line byte-start table for the joined source (lines joined by '\n').
-    let mut line_start: Vec<usize> = Vec::with_capacity(lines_utf8.len());
-    let mut offset = 0usize;
-    for line in lines_utf8 {
-        line_start.push(offset);
-        offset += line.len() + 1; // +1 for '\n' separator
-    }
-
     // Allocate attr arrays (one ZeditAttr per Unicode codepoint, not per byte).
     let mut line_attrs: Vec<Vec<ZeditAttr>> = lines_utf8
         .iter()
@@ -482,6 +474,13 @@ fn highlight_to_line_attrs(
             .map(|a| theme.resolve_capture_index(&a.capture_name))
             .unwrap_or(ZEDIT_ATTR_NONE)
     };
+
+    // SpanHighlighter returns spans in byte order without overlap. Keep the
+    // row and the last converted byte and character columns as spans advance.
+    let mut row = 0;
+    let mut line_start = 0;
+    let mut byte_col = 0;
+    let mut char_col = 0;
     for span in &result.spans {
         let attr_val = capture_index(span.attr_id);
         let bg_val = span
@@ -493,33 +492,35 @@ fn highlight_to_line_attrs(
             continue;
         }
 
-        // Determine which lines and columns the span covers.
-        let span_start = span.start_byte;
-        let span_end = span.end_byte;
-
-        for (row, (line, &ls)) in lines_utf8.iter().zip(line_start.iter()).enumerate() {
-            let line_end_byte = ls + line.len(); // exclusive, before '\n'
-
-            // Span must overlap this line's byte range.
-            if span_end <= ls || span_start > line_end_byte {
-                continue;
+        while let Some(line) = lines_utf8.get(row) {
+            if span.end_byte <= line_start {
+                break;
             }
 
-            let local_start = span_start.saturating_sub(ls);
-            let local_end = (span_end - ls).min(line.len());
+            let line_end = line_start + line.len();
+            if span.start_byte < line_end {
+                let local_start = span.start_byte.saturating_sub(line_start);
+                let local_end = span.end_byte.min(line_end) - line_start;
+                let char_start = char_col + line[byte_col..local_start].chars().count();
+                let char_end = char_start + line[local_start..local_end].chars().count();
 
-            // Convert UTF-8 byte offsets to char positions.
-            let char_start = line[..local_start.min(line.len())].chars().count();
-            let char_end = line[..local_end].chars().count();
+                if attr_val != ZEDIT_ATTR_NONE {
+                    line_attrs[row][char_start..char_end].fill(attr_val);
+                }
+                if bg_val != ZEDIT_ATTR_NONE {
+                    bg_line_attrs[row][char_start..char_end].fill(bg_val);
+                }
+                byte_col = local_end;
+                char_col = char_end;
+            }
 
-            if attr_val != ZEDIT_ATTR_NONE {
-                let end = char_end.min(line_attrs[row].len());
-                line_attrs[row][char_start..end].fill(attr_val);
+            if span.end_byte <= line_end {
+                break;
             }
-            if bg_val != ZEDIT_ATTR_NONE {
-                let end = char_end.min(bg_line_attrs[row].len());
-                bg_line_attrs[row][char_start..end].fill(bg_val);
-            }
+            row += 1;
+            line_start = line_end + 1; // Skip the joining newline.
+            byte_col = 0;
+            char_col = 0;
         }
     }
     (line_attrs, bg_line_attrs)
@@ -1089,6 +1090,29 @@ pub unsafe extern "C" fn recall_ansi_color_render_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projects_multiple_unicode_spans_after_crossing_an_empty_row() {
+        let theme = ActivatedTheme::from_name("tokyonight-dark").expect("theme loads");
+        let string = theme.resolve_capture_index("string");
+        assert_ne!(string, ZEDIT_ATTR_NONE);
+
+        let lines = ["items = [\"\"\"café", "", "🦀 et 日\"\"\", \"é\"]", ""].map(String::from);
+        let source = lines.join("\n");
+        let mut highlighter = SpanHighlighter::new().expect("highlighter builds");
+        let result = highlighter
+            .highlight(source.as_bytes(), Grammar::Python)
+            .expect("Python highlights");
+
+        let (attrs, _) = highlight_to_line_attrs(&result, &theme, &lines);
+        assert_eq!(&attrs[0][9..], &[string; 7]);
+        assert!(attrs[1].is_empty());
+        assert_eq!(attrs[2].len(), 15);
+        assert_eq!(&attrs[2][..9], &[string; 9]);
+        assert_eq!(attrs[2][10], ZEDIT_ATTR_NONE);
+        assert_eq!(&attrs[2][11..14], &[string; 3]);
+        assert!(attrs[3].is_empty());
+    }
 
     #[test]
     fn injected_diff_lines_carry_the_diff_background() {
