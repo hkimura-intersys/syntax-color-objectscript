@@ -5,3 +5,4 @@ examples/dotted_statements_extreme.mac
 .vscode/
 tools/tsview
 *.DS_Store
+tsbundler/

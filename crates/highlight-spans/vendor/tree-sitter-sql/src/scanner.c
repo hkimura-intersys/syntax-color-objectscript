@@ -10,6 +10,8 @@ enum TokenType {
 };
 
 #define MALLOC_STRING_SIZE 1024
+// Longest tag (excluding '\0') that serialize can store; longer tags are rejected.
+#define MAX_TAG_LENGTH (TREE_SITTER_SERIALIZATION_BUFFER_SIZE - 2)
 
 typedef struct LexerState {
   char* start_tag;
@@ -30,7 +32,7 @@ void tree_sitter_sql_external_scanner_destroy(void *payload) {
   free(payload);
 }
 
-static char* add_char(char* text, size_t* text_size, char c, int index) {
+static char* add_char(char* text, size_t* text_size, char c, size_t index) {
   if (text == NULL) {
     text = malloc(sizeof(char) * MALLOC_STRING_SIZE);
     *text_size = MALLOC_STRING_SIZE;
@@ -52,7 +54,7 @@ static char* add_char(char* text, size_t* text_size, char c, int index) {
 
 static char* scan_dollar_string_tag(TSLexer *lexer) {
   char* tag = NULL;
-  int index = 0;
+  size_t index = 0;
   size_t* text_size = malloc(sizeof(size_t));
   *text_size = 0;
   if (lexer->lookahead == '$') {
@@ -64,6 +66,12 @@ static char* scan_dollar_string_tag(TSLexer *lexer) {
   }
 
   while (lexer->lookahead != '$' && !iswspace(lexer->lookahead) && !lexer->eof(lexer)) {
+    // Leave room for this char and the closing '$'.
+    if (index + 3 > MAX_TAG_LENGTH) {
+      free(tag);
+      free(text_size);
+      return NULL;
+    }
     tag = add_char(tag, text_size, lexer->lookahead, ++index);
     lexer->advance(lexer, false);
   }
@@ -164,7 +172,7 @@ unsigned tree_sitter_sql_external_scanner_serialize(void *payload, char *buffer)
     return 0;
   }
   // + 1 for the '\0'
-  int tag_length = strlen(state->start_tag) + 1;
+  size_t tag_length = strlen(state->start_tag) + 1;
   if (tag_length >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
     return 0;
   }
