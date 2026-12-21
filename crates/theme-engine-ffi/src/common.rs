@@ -116,6 +116,7 @@ fn parse_grammar(grammar: i32) -> Result<Grammar, i32> {
         16 => Ok(Grammar::Diff),
         17 => Ok(Grammar::MarkdownInline),
         18 => Ok(Grammar::Rust),
+        19 => Ok(Grammar::ObjectScriptExpr),
         _ => Err(SYNTAX_COLOR_FFI_ERR_INVALID_ARGUMENT),
     }
 }

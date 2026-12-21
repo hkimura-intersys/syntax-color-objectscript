@@ -257,6 +257,7 @@ fn build_lang_registry() -> Vec<LangEntry> {
         ("objectscript_routine", &[".mac", ".inc", ".int", ".rtn"]),
         ("objectscript_udl", &[".cls"]),
         ("objectscript", &[]),
+        ("objectscript_expr", &[]),
         ("sql", &[".sql"]),
         ("python", &[".py"]),
         ("markdown", &[".md"]),

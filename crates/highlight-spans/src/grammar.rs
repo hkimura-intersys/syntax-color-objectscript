@@ -15,6 +15,7 @@ impl Grammar {
             | "objectscript_routine"
             | "objectscript-routine"
             | "routine" => Some(Self::ObjectScriptRoutine),
+            "objectscript_expr" | "objectscript-expr" | "expr" => Some(Self::ObjectScriptExpr),
             "sql" | "tsql" | "plsql" | "mysql" | "postgres" => Some(Self::Sql),
             "python" | "py" => Some(Self::Python),
             "markdown" | "md" | "gfm" => Some(Self::Markdown),
@@ -42,6 +43,7 @@ impl Grammar {
         match self {
             Self::ObjectScript => "objectscript",
             Self::ObjectScriptRoutine => "objectscript_routine",
+            Self::ObjectScriptExpr => "objectscript_expr",
             Self::Sql => "sql",
             Self::Python => "python",
             Self::Markdown => "markdown",

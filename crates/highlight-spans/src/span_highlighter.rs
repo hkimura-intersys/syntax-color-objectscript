@@ -8,9 +8,10 @@ use tree_sitter::{
     Language, Parser, Query, QueryCursor, QueryPredicateArg, StreamingIterator, Tree,
 };
 
-const ALL_GRAMMARS: [Grammar; 19] = [
+const ALL_GRAMMARS: [Grammar; 20] = [
     Grammar::ObjectScript,
     Grammar::ObjectScriptRoutine,
+    Grammar::ObjectScriptExpr,
     Grammar::Sql,
     Grammar::Python,
     Grammar::Markdown,
@@ -77,6 +78,11 @@ fn grammar_source(grammar: Grammar) -> GrammarSource {
             language: tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE.into(),
             highlights_query: tree_sitter_objectscript_routine::HIGHLIGHTS_QUERY,
             injections_query: tree_sitter_objectscript_routine::INJECTIONS_QUERY,
+        },
+        Grammar::ObjectScriptExpr => GrammarSource {
+            language: tree_sitter_objectscript_expr::LANGUAGE_OBJECTSCRIPT_EXPR.into(),
+            highlights_query: tree_sitter_objectscript_expr::HIGHLIGHTS_QUERY,
+            injections_query: "",
         },
         Grammar::Sql => GrammarSource {
             language: SQL_LANGUAGE.into(),

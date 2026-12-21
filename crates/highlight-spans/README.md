@@ -11,6 +11,7 @@
 - `Grammar` variants:
   - `ObjectScript` (playground grammar)
   - `ObjectScriptRoutine` (`.mac`, `.int`, `.inc`, `.rtn`)
+  - `ObjectScriptExpr` (standalone ObjectScript expressions from `tree-sitter-objectscript-expr`)
   - `ObjectScriptUdl` (UDL class grammar from `tree-sitter-objectscript`)
   - `Sql` (using vendored `DerekStride/tree-sitter-sql` grammar/query assets)
   - `Python`

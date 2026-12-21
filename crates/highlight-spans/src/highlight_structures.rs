@@ -35,6 +35,9 @@ pub(crate) struct HighlightConfig {
 pub enum Grammar {
     ObjectScript,
     ObjectScriptRoutine,
+    /// Standalone ObjectScript expressions (the base grammar the other
+    /// ObjectScript grammars extend).
+    ObjectScriptExpr,
     Sql,
     Python,
     Markdown,
@@ -189,9 +192,10 @@ pub const SQL_LANGUAGE: tree_sitter_language::LanguageFn =
 pub const SQL_HIGHLIGHTS_QUERY: &str =
     include_str!("../vendor/tree-sitter-sql/queries/highlights.scm");
 
-pub const SUPPORTED_GRAMMARS: [&str; 19] = [
+pub const SUPPORTED_GRAMMARS: [&str; 20] = [
     "objectscript",
     "objectscript_routine",
+    "objectscript_expr",
     "sql",
     "python",
     "markdown",

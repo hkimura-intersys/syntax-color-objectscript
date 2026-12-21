@@ -101,7 +101,27 @@ proc() {
             Grammar::from_name("rtn"),
             Some(Grammar::ObjectScriptRoutine)
         );
+        assert_eq!(
+            Grammar::from_name("objectscript_expr"),
+            Some(Grammar::ObjectScriptExpr)
+        );
+        assert_eq!(Grammar::from_name("expr"), Some(Grammar::ObjectScriptExpr));
         assert!(Grammar::from_name("unknown").is_none());
+    }
+
+    #[test]
+    /// Verifies standalone ObjectScript expressions are captured properly.
+    fn highlights_expr_correctly() {
+        let source = b"$length(x) + 42";
+        let mut highlighter = SpanHighlighter::new().expect("failed to build highlighter");
+        let result = highlighter
+            .highlight(source, Grammar::ObjectScriptExpr)
+            .expect("failed to highlight");
+        assert!(
+            has_capture_for_text(&result, source, "number", b"42"),
+            "expected highlighted span to be number for 42, but instead it was {:?}",
+            &result
+        );
     }
 
     #[test]

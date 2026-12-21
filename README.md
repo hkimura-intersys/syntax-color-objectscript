@@ -45,7 +45,7 @@ rebuild-release.sh  # cross-compiles release builds and refreshes tsbundler/ bin
 Purpose:
 
 - Convert source text into `(attr_id, start_byte, end_byte)` spans. Supported grammars:
-  ObjectScript (playground, routine, UDL), SQL, Python, Markdown, MDX, XML, JSON, YAML,
+  ObjectScript (playground, routine, UDL, expr), SQL, Python, Markdown, MDX, XML, JSON, YAML,
   CSS, HTML, JavaScript, JSDoc, Regex, TOML, Diff, and Rust.
 - Return an attribute table mapping `attr_id -> capture_name`.
 - Treat `mdx` as a temporary alias to SQL highlighting (for InterSystems MDX content).
@@ -59,9 +59,10 @@ Purpose:
 
 Depends on:
 
-- `tree-sitter-objectscript-playground = "2.0.3"`
-- `tree-sitter-objectscript-routine = "2.0.3"`
-- `tree-sitter-objectscript = "2.0.3"` (UDL)
+- `tree-sitter-objectscript-playground = "2.1.1"`
+- `tree-sitter-objectscript-routine = "2.1.1"`
+- `tree-sitter-objectscript = "2.1.1"` (UDL)
+- `tree-sitter-objectscript-expr = "2.1.1"`
 - `tree-sitter-python = "0.25.0"`
 - `tree-sitter-md = "0.5.3"`
 - `tree-sitter-json = "0.24.8"`
