@@ -59,10 +59,10 @@ Purpose:
 
 Depends on:
 
-- `tree-sitter-objectscript-playground = "2.1.1"`
-- `tree-sitter-objectscript-routine = "2.1.1"`
-- `tree-sitter-objectscript = "2.1.1"` (UDL)
-- `tree-sitter-objectscript-expr = "2.1.1"`
+- `tree-sitter-objectscript-playground = "2.1.3"`
+- `tree-sitter-objectscript-routine = "2.1.3"`
+- `tree-sitter-objectscript = "2.1.3"` (UDL)
+- `tree-sitter-objectscript-expr = "2.1.3"`
 - `tree-sitter-python = "0.25.0"`
 - `tree-sitter-md = "0.5.3"`
 - `tree-sitter-json = "0.24.8"`
